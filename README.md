@@ -22,7 +22,7 @@ Unter **Authentication**:
   - *Redirect URLs:* dieselbe URL hinzufügen
 - **Providers → Email:** *Confirm email* **an** lassen. Unter *Password* die Mindestlänge auf **10** setzen und *Leaked password protection* aktivieren (falls verfügbar).
 - **Multi-Factor (MFA):** *TOTP (App Authenticator)* muss **enabled** sein (Standard).
-- **Email Templates:** Optional die Mails auf Deutsch übersetzen (Bestätigung, Passwort-Reset, E-Mail-Änderung).
+- **Email Templates:** Fertige deutsche Vorlagen im SocialNet-Design liegen in [`supabase/email-templates/`](supabase/email-templates/) – Anleitung und Betreffzeilen stehen dort in der README.
 
 > ⚠️ **Wichtig für echte Nutzer:** Der eingebaute Supabase-Mailversand schafft nur wenige Mails pro Stunde und ist nur zum Testen gedacht. Für echte Nutzer unter **Project Settings → Authentication → SMTP Settings** einen eigenen Mailanbieter eintragen, z. B. [Resend](https://resend.com) oder [Brevo](https://brevo.com) (beide haben kostenlose Pläne).
 
@@ -66,6 +66,8 @@ Repo → **Settings → Pages** → *Deploy from a branch* → `main` / `/(root)
 | Bilder | Nur JPG/PNG/GIF/WebP bis 5 MB, jeder nur in seinen eigenen Ordner |
 | Bibliotheken | Supabase-JS fest auf Version 2.45.4 gepinnt, mit Subresource-Integrity-Hash (manipulierte Dateien werden blockiert) |
 
+Die Sicherheitsregeln sind mit **52 automatischen Tests** gegen ein echtes PostgreSQL geprüft (`supabase/tests/`): fremde Inhalte ändern, sich selbst zum Admin machen, fremde Nachrichten lesen, Sperre umgehen, 2FA umgehen, in fremde Ordner hochladen – alles blockiert.
+
 ## Admin-Funktionen
 Statistiken · Mitglieder verifizieren · zu Admins machen · sperren/entsperren · alle Inhalte einer Person löschen · Konten löschen · Ankündigung im Feed · Beiträge anheften · JSON-Backup
 
@@ -77,4 +79,6 @@ auth.css            Login- und Einstellungsseiten
 app.js              App-Logik
 config.js           Supabase-Verbindung (hier Schlüssel eintragen)
 supabase/schema.sql Datenbank, Sicherheitsregeln, Funktionen
+supabase/email-templates/  Deutsche Mail-Vorlagen
+supabase/tests/     52 automatische Sicherheitstests (lokales Postgres)
 ```
