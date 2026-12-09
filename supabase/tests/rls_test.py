@@ -1,5 +1,5 @@
 # Sicherheitstests für schema.sql – NUR gegen eine lokale Test-Datenbank ausführen, niemals gegen Supabase!
-# Ablauf: mock-supabase.sql, dann ../schema.sql, dann: python3 rls_test.py
+# Ablauf: mock-supabase.sql, dann ../schema.sql, dann ../migrations/002_security_hardening.sql, dann: python3 rls_test.py
 import psycopg2, json, sys, os
 c=psycopg2.connect(host=os.environ.get('PGHOST','/tmp/pg'),port=int(os.environ.get('PGPORT','5499')),user=os.environ.get('PGUSER','postgres'),dbname=os.environ.get('PGDATABASE','sn')); c.autocommit=True
 R=[]
@@ -65,18 +65,19 @@ ok('Admin per SQL Editor setzbar', su("select is_admin from profiles where id=%s
 q("update profiles set is_admin=false where id=%s",(A,),as_=A,fetch=False)
 ok('Admin kann sich nicht selbst aussperren', su("select is_admin from profiles where id=%s",(A,))[0][0] is True)
 p2=q("insert into posts(text) values('Bob post') returning id",as_=B)[0][0]
-ok('Admin kann anheften', q("update posts set pinned=true where id=%s",(p2,),as_=A,fetch=False)==1 and su("select pinned from posts where id=%s",(p2,))[0][0])
-ok('Admin kann verifizieren', q("update profiles set verified=true where id=%s",(B,),as_=A,fetch=False)==1 and su("select verified from profiles where id=%s",(B,))[0][0])
-ok('Admin kann Ankündigung setzen', q("update settings set announce='Hi' where id=1",as_=A,fetch=False)==1)
+ok('Admin ohne 2FA hat keine Admin-Rechte', q("update posts set pinned=true where id=%s",(p2,),as_=A,fetch=False)==0)
+ok('Admin kann anheften', q("update posts set pinned=true where id=%s",(p2,),as_=A,aal='aal2',fetch=False)==1 and su("select pinned from posts where id=%s",(p2,))[0][0])
+ok('Admin kann verifizieren', q("update profiles set verified=true where id=%s",(B,),as_=A,aal='aal2',fetch=False)==1 and su("select verified from profiles where id=%s",(B,))[0][0])
+ok('Admin kann Ankündigung setzen', q("update settings set announce='Hi' where id=1",as_=A,aal='aal2',fetch=False)==1)
 ok('Normale Nutzer können Ankündigung NICHT setzen', q("update settings set announce='hack' where id=1",as_=B,fetch=False)==0)
-q("update profiles set banned=true where id=%s",(B,),as_=A,fetch=False)
+q("update profiles set banned=true where id=%s",(B,),as_=A,aal='aal2',fetch=False)
 ok('Gesperrter Bob kann nicht posten', isErr(q("insert into posts(text) values('x')",as_=B)))
 ok('Gesperrter Bob kann nicht chatten', isErr(q("insert into messages(recipient,text) values(%s,'x')",(A,),as_=B)))
 ok('Carol sieht Bobs Posts nicht mehr', all(r[0]!=p2 for r in q("select id from posts",as_=C)))
 ok('Carol sieht Bobs Profil nicht mehr', all(r[0]!=B for r in q("select id from profiles",as_=C)))
-ok('Admin sieht Bob weiterhin', any(r[0]==B for r in q("select id from profiles",as_=A)))
+ok('Admin sieht Bob weiterhin', any(r[0]==B for r in q("select id from profiles",as_=A,aal='aal2')))
 ok('Bob kann seine Sperre nicht selbst aufheben', q("update profiles set banned=false where id=%s",(B,),as_=B,fetch=False)>=0 and su("select banned from profiles where id=%s",(B,))[0][0] is True)
-ok('Admin kann Bobs Post löschen', q("delete from posts where id=%s",(p2,),as_=A,fetch=False)==1)
+ok('Admin kann Bobs Post löschen', q("delete from posts where id=%s",(p2,),as_=A,aal='aal2',fetch=False)==1)
 # 2FA
 su("insert into auth.mfa_factors(user_id,status) values(%s,'verified')",(C,))
 ok('2FA: Carol mit nur Passwort (aal1) sieht keine Posts', len(q("select id from posts",as_=C,aal='aal1'))==0)
@@ -87,13 +88,61 @@ ok('2FA: Carol mit Code kann posten', q("insert into posts(text) values('mit 2fa
 ok('2FA: Konto löschen ohne Code verboten', isErr(q("select public.delete_my_account()",as_=C,aal='aal1')))
 # Storage
 su("insert into storage.buckets values('media','media',true,5242880,null) on conflict do nothing")
-ok('Upload in eigenen Ordner erlaubt', q("insert into storage.objects(bucket_id,name) values('media',%s)",(f'{A}/x.jpg',),as_=A,fetch=False)==1)
+ok('Upload in eigenen Ordner erlaubt', q("insert into storage.objects(bucket_id,name) values('media',%s)",(f'{A}/x.jpg',),as_=A,aal='aal2',fetch=False)==1)
 ok('Upload in fremden Ordner verboten', isErr(q("insert into storage.objects(bucket_id,name) values('media',%s)",(f'{A}/y.jpg',),as_=C,aal='aal2')))
 # Admin-Funktionen
 ok('Normale Nutzer können keine Konten löschen', isErr(q("select public.admin_delete_user(%s)",(A,),as_=C,aal='aal2')))
-ok('Admin kann Konto löschen', not isErr(q("select public.admin_delete_user(%s)",(B,),as_=A)) and su("select count(*) from auth.users where id=%s",(B,))[0][0]==0)
+ok('Admin kann Konto löschen', not isErr(q("select public.admin_delete_user(%s)",(B,),as_=A,aal='aal2')) and su("select count(*) from auth.users where id=%s",(B,))[0][0]==0)
 ok('Konto löschen entfernt Profil + Inhalte', su("select count(*) from profiles where id=%s",(B,))[0][0]==0)
 ok('Eigenes Konto löschen', not isErr(q("select public.delete_my_account()",as_=C,aal='aal2')) and su("select count(*) from auth.users where id=%s",(C,))[0][0]==0)
+# ---------- Härtung (002_security_hardening.sql) ----------
+mk=lambda e,u: su("insert into auth.users(email,raw_user_meta_data) values(%s,%s) returning id",(e,json.dumps({'name':u,'username':u})))[0][0]
+O=mk('o@x.de','olga'); M=mk('m@x.de','mike'); U=mk('u@x.de','uwe')
+su("update profiles set is_admin=true, is_owner=true where id=%s",(O,)); su("update profiles set is_admin=true where id=%s",(M,))
+for x in (O,M): su("insert into auth.mfa_factors(user_id,status) values(%s,'verified')",(x,))
+ok('Nur ein Inhaber möglich', isErr(su("update profiles set is_owner=true where id=%s",(M,))))
+q("update profiles set is_owner=true where id=%s",(U,),as_=U,fetch=False)
+ok('Inhaber-Flag nicht über die API setzbar', su("select is_owner from profiles where id=%s",(U,))[0][0] is False)
+q("update profiles set banned=true, is_admin=false, name='weg' where id=%s",(O,),as_=M,aal='aal2',fetch=False)
+r=su("select banned,is_admin,name from profiles where id=%s",(O,))[0]
+ok('Admin kann Inhaber nicht sperren/entrechten/umbenennen', r==(False,True,'olga'))
+ok('Admin kann Inhaber nicht löschen', isErr(q("select public.admin_delete_user(%s)",(O,),as_=M,aal='aal2')))
+q("update profiles set is_admin=true where id=%s",(U,),as_=M,aal='aal2',fetch=False)
+ok('Nur der Inhaber vergibt Admin-Rechte', su("select is_admin from profiles where id=%s",(U,))[0][0] is False)
+q("update profiles set is_admin=true where id=%s",(U,),as_=O,aal='aal2',fetch=False)
+ok('Inhaber kann Admin-Rechte vergeben', su("select is_admin from profiles where id=%s",(U,))[0][0] is True)
+q("update profiles set banned=true where id=%s",(U,),as_=M,aal='aal2',fetch=False)
+ok('Admin kann anderen Admin nicht sperren', su("select banned from profiles where id=%s",(U,))[0][0] is False)
+q("update profiles set is_admin=false where id=%s",(U,),as_=O,aal='aal2',fetch=False)
+po=q("insert into posts(text) values('vom Inhaber') returning id",as_=O,aal='aal2')[0][0]
+ok('Admin kann Beitrag des Inhabers nicht löschen', q("delete from posts where id=%s",(po,),as_=M,aal='aal2',fetch=False)==0)
+ok('Admin kann Beitrag des Inhabers nicht bearbeiten', q("update posts set text='x' where id=%s",(po,),as_=M,aal='aal2',fetch=False)==0)
+pu=q("insert into posts(text) values('normal') returning id",as_=U)[0][0]
+ok('Admin kann Beitrag normaler Mitglieder löschen', q("delete from posts where id=%s",(pu,),as_=M,aal='aal2',fetch=False)==1)
+ok('Admin kann Fotos des Inhabers nicht löschen', (su("insert into storage.objects(bucket_id,name) values('media',%s)",(f'{O}/a.jpg',)) or True) and q("delete from storage.objects where name=%s",(f'{O}/a.jpg',),as_=M,aal='aal2',fetch=False)==0)
+# Bild-URLs
+base='https://dllxdngexzdieibbkxmx.supabase.co/storage/v1/object/public/media/'
+ok('Bild aus eigenem Ordner erlaubt', not isErr(q("insert into posts(text,image_url) values('b',%s)",(f'{base}{U}/1.jpg',),as_=U)))
+ok('Fremde Bild-Adresse (Tracking) verboten', isErr(q("insert into posts(text,image_url) values('b','https://evil.example/p.gif')",as_=U)))
+ok('Bild aus fremdem Ordner verboten', isErr(q("insert into posts(text,image_url) values('b',%s)",(f'{base}{O}/1.jpg',),as_=U)))
+ok('Avatar mit fremder Adresse verboten', isErr(q("update profiles set avatar_url='https://evil.example/a.png' where id=%s",(U,),as_=U)))
+ok('Story mit fremder Adresse verboten', isErr(q("insert into stories(image_url) values('javascript:alert(1)')",as_=U)))
+# Gesperrte / unsichtbare
+su("update profiles set banned=true where id=%s",(U,))
+q("update profiles set bio='spam' where id=%s",(U,),as_=U,fetch=False)
+ok('Gesperrte können ihr Profil nicht ändern', su("select bio from profiles where id=%s",(U,))[0][0]=='')
+V=mk('v@x.de','vera')
+ok('Keine Nachrichten an gesperrte Personen', isErr(q("insert into messages(recipient,text) values(%s,'hi')",(U,),as_=V)))
+pb=su("insert into posts(author,text) values(%s,'versteckt') returning id",(U,))[0][0]
+ok('Kein Like auf unsichtbare Beiträge', isErr(q("insert into likes(post_id) values(%s)",(pb,),as_=V)))
+ok('Kein Kommentar unter unsichtbaren Beiträgen', isErr(q("insert into comments(post_id,text) values(%s,'x')",(pb,),as_=V)))
+ok('Gesperrten kann man nicht folgen', isErr(q("insert into follows(following) values(%s)",(U,),as_=V)))
+su("update profiles set banned=false where id=%s",(U,))
+# Spam-Bremse
+n=0
+for i in range(12):
+    if not isErr(q("insert into posts(text) values(%s)",(f'spam {i}',),as_=U)): n+=1
+ok('Spam-Bremse: max. 10 Beiträge in 10 Minuten', n<=10 and n>=8)
 for sql,name in [("select count(*) from public.posts","anon kann keine Beiträge lesen"),("select * from public.messages","anon kann keine Nachrichten lesen"),("select public.is_admin()","anon kann interne Funktionen nicht aufrufen")]:
     r_=q(sql,aal='anon'); ok(name, isErr(r_))
 f=[n for n,v in R if not v]; print(f'\n{len(R)-len(f)}/{len(R)} bestanden'); print('FEHLGESCHLAGEN:',f) if f else None

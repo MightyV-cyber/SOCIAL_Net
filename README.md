@@ -14,6 +14,7 @@ Ein eigenes soziales Netzwerk: Profile, Beiträge mit Fotos, Likes, Kommentare, 
 ### 2. Datenbank einrichten
 1. Im Projekt links **SQL Editor** → **New query**.
 2. Den kompletten Inhalt von [`supabase/schema.sql`](supabase/schema.sql) einfügen → **Run**.
+3. Danach genauso [`supabase/migrations/002_security_hardening.sql`](supabase/migrations/002_security_hardening.sql) ausführen (Inhaber-Schutz, Admin nur mit 2FA, Spam-Bremse, Bild-Prüfung). In `private.own_media` die eigene Projekt-URL eintragen, falls du ein anderes Supabase-Projekt nutzt.
 
 ### 3. Login-Einstellungen
 Unter **Authentication**:
@@ -58,6 +59,11 @@ Repo → **Settings → Pages** → *Deploy from a branch* → `main` / `/(root)
 | Passwörter | Von Supabase gehasht (bcrypt), nie im Klartext; Mindestanforderungen in App + Supabase |
 | Login-Schutz | Rate-Limits von Supabase gegen Brute-Force |
 | 2FA | TOTP per Authenticator-App; **serverseitig erzwungen** – wer 2FA aktiviert hat, kommt ohne Code nicht an Daten |
+| Inhaber-Schutz | Das erste Admin-Konto ist **Inhaber**: Kein anderer Admin kann es sperren, entrechten, bearbeiten, löschen oder seine Inhalte entfernen. Nur der Inhaber vergibt Admin-Rechte. Inhaber wechseln geht nur im SQL Editor |
+| Admins nur mit 2FA | Admin-Rechte wirken serverseitig nur, wenn die Sitzung mit 2FA-Code angemeldet ist – ein gestohlenes Passwort allein reicht nicht |
+| Spam-Bremse | Max. 10 Beiträge / 10 Min., 30 Kommentare / 10 Min., 40 Nachrichten / 5 Min., 15 Stories / Std., 100 Follows / Std., 300 Likes / Std. |
+| Bilder | Bild-Adressen müssen aus dem eigenen Ordner im eigenen Supabase-Speicher stammen – keine Tracking-Pixel oder fremden Server |
+| Gesperrte | Können nichts posten, liken, folgen, schreiben oder ihr Profil ändern; man kann ihnen nicht folgen oder schreiben |
 | Datenzugriff | Row Level Security auf allen Tabellen: Jeder darf nur eigene Inhalte ändern |
 | Nachrichten | Nur Sender und Empfänger können sie lesen |
 | Admin-Rechte | Nur in der Datenbank änderbar; Trigger verhindern, dass Nutzer sich selbst Admin/Verifiziert/Entsperrt setzen |
