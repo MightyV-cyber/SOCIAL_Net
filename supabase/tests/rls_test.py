@@ -1,5 +1,5 @@
 # Sicherheitstests für schema.sql – NUR gegen eine lokale Test-Datenbank ausführen, niemals gegen Supabase!
-# Ablauf: mock-supabase.sql, dann ../schema.sql, dann ../migrations/002_security_hardening.sql, dann: python3 rls_test.py
+# Ablauf: mock-supabase.sql, dann ../schema.sql, dann ../migrations/002_security_hardening.sql, ../migrations/003_blocks_reports.sql, dann: python3 rls_test.py
 import psycopg2, json, sys, os
 c=psycopg2.connect(host=os.environ.get('PGHOST','/tmp/pg'),port=int(os.environ.get('PGPORT','5499')),user=os.environ.get('PGUSER','postgres'),dbname=os.environ.get('PGDATABASE','sn')); c.autocommit=True
 R=[]
@@ -143,6 +143,47 @@ n=0
 for i in range(12):
     if not isErr(q("insert into posts(text) values(%s)",(f'spam {i}',),as_=U)): n+=1
 ok('Spam-Bremse: max. 10 Beiträge in 10 Minuten', n<=10 and n>=8)
+# ---------- Blockieren & Melden (003_blocks_reports.sql) ----------
+X=mk('x@x.de','xaver'); Y=mk('y@x.de','yvonne')
+q("insert into follows(following) values(%s)",(Y,),as_=X,fetch=False); q("insert into follows(following) values(%s)",(X,),as_=Y,fetch=False)
+py=q("insert into posts(text) values('Yvonnes Post') returning id",as_=Y)[0][0]
+ok('Blockieren erlaubt', not isErr(q("insert into blocks(blocked) values(%s)",(X,),as_=Y)))
+ok('Blockieren entfernt Follows in beide Richtungen', su("select count(*) from follows where (follower=%s and following=%s) or (follower=%s and following=%s)",(X,Y,Y,X))[0][0]==0)
+ok('Blockierte Person sieht die Blockade nicht', q("select count(*) from blocks",as_=X)[0][0]==0)
+ok('Eigene Blockaden sichtbar', q("select count(*) from blocks",as_=Y)[0][0]==1)
+ok('Blockierte Person kann nicht schreiben', isErr(q("insert into messages(recipient,text) values(%s,'hi')",(Y,),as_=X)))
+ok('Blockierende Person kann auch nicht schreiben', isErr(q("insert into messages(recipient,text) values(%s,'hi')",(X,),as_=Y)))
+ok('Blockierte Person kann nicht folgen', isErr(q("insert into follows(following) values(%s)",(Y,),as_=X)))
+ok('Blockierte Person kann nicht kommentieren', isErr(q("insert into comments(post_id,text) values(%s,'x')",(py,),as_=X)))
+ok('Blockierte Person kann nicht liken', isErr(q("insert into likes(post_id) values(%s)",(py,),as_=X)))
+ok('Blockierte Person kann nicht teilen', isErr(q("insert into posts(text,share_of) values('',%s)",(py,),as_=X)))
+ok('Blockade für andere nicht löschbar', q("delete from blocks where blocker=%s",(Y,),as_=X,fetch=False)==0)
+ok('Blockade aufheben', q("delete from blocks where blocked=%s",(X,),as_=Y,fetch=False)==1)
+ok('Nach Aufheben wieder Nachrichten möglich', not isErr(q("insert into messages(recipient,text) values(%s,'hi')",(Y,),as_=X)))
+ok('Blockieren mit gefälschtem Absender verboten', isErr(q("insert into blocks(blocker,blocked) values(%s,%s)",(Y,X),as_=V)))
+# Melden
+r1=q("insert into reports(post_id,reason,note) values(%s,'spam','Werbung') returning id, target",(py,),as_=X)
+ok('Beitrag melden', not isErr(r1) and str(r1[0][1])==str(Y))
+ok('Doppelte offene Meldung verboten', isErr(q("insert into reports(post_id,reason) values(%s,'spam')",(py,),as_=X)))
+ok('Sich selbst melden verboten', isErr(q("insert into reports(target,reason) values(%s,'spam')",(X,),as_=X)))
+ok('Ungültiger Grund verboten', isErr(q("insert into reports(target,reason) values(%s,'egal')",(Y,),as_=X)))
+ok('Status beim Melden nicht fälschbar', not isErr(q("insert into reports(target,reason,status) values(%s,'hass','erledigt')",(Y,),as_=X)) and su("select status from reports where reporter=%s and post_id is null",(X,))[0][0]=='offen')
+ok('Gemeldete Person sieht Meldung nicht', q("select count(*) from reports",as_=Y)[0][0]==0)
+ok('Meldende Person sieht eigene Meldungen', q("select count(*) from reports",as_=X)[0][0]==2)
+ok('Andere Mitglieder sehen Meldungen nicht', q("select count(*) from reports",as_=V)[0][0]==0)
+ok('Admin ohne 2FA sieht Meldungen nicht', q("select count(*) from reports",as_=M)[0][0]==0)
+ok('Admin mit 2FA sieht alle Meldungen', q("select count(*) from reports",as_=M,aal='aal2')[0][0]>=2)
+rid=r1[0][0]
+ok('Meldende Person kann Status nicht ändern', q("update reports set status='abgelehnt' where id=%s",(rid,),as_=X,fetch=False)==0)
+q("update reports set status='erledigt' where id=%s",(rid,),as_=M,aal='aal2',fetch=False)
+r=su("select status, handled_by from reports where id=%s",(rid,))[0]
+ok('Admin erledigt Meldung (mit Bearbeiter)', r[0]=='erledigt' and str(r[1])==str(M))
+ok('Admin kann Meldungsinhalt nicht ändern', isErr(q("update reports set note='x' where id=%s",(rid,),as_=M,aal='aal2')))
+r2=q("insert into reports(post_id,reason) values(%s,'gewalt') returning id",(py,),as_=V)[0][0]
+q("delete from posts where id=%s",(py,),as_=M,aal='aal2',fetch=False)
+r=su("select status, post_id, handled_by from reports where id=%s",(r2,))[0]
+ok('Gelöschter Beitrag: Meldung bleibt erhalten und ist erledigt', r[0]=='erledigt' and r[1] is None and str(r[2])==str(M))
+ok('anon kann keine Meldungen lesen', isErr(q("select * from public.reports",aal='anon')))
 for sql,name in [("select count(*) from public.posts","anon kann keine Beiträge lesen"),("select * from public.messages","anon kann keine Nachrichten lesen"),("select public.is_admin()","anon kann interne Funktionen nicht aufrufen")]:
     r_=q(sql,aal='anon'); ok(name, isErr(r_))
 f=[n for n,v in R if not v]; print(f'\n{len(R)-len(f)}/{len(R)} bestanden'); print('FEHLGESCHLAGEN:',f) if f else None

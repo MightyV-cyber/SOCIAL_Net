@@ -245,3 +245,9 @@ table.adm{width:100%;border-collapse:collapse;font-size:14px}.adm th{text-align:
 #toast.show{opacity:1}
 @media(max-width:900px){#toast{bottom:76px}}
 .lightbox img{max-width:100%;max-height:90vh;border-radius:8px;display:block}
+
+/* Meldungen (Admin) */
+.report{border-top:1px solid var(--line);padding:12px 0}
+.report:first-of-type{border-top:0}
+.radio-row{display:flex;align-items:center;gap:10px;cursor:pointer;padding:4px 0}
+.radio-row input[type=radio]{width:18px;height:18px;min-height:0;margin:0;flex:none;accent-color:var(--blue)}
