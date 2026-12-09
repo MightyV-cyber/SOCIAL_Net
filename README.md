@@ -64,7 +64,7 @@ Repo → **Settings → Pages** → *Deploy from a branch* → `main` / `/(root)
 | Gesperrte Nutzer | Werden serverseitig ausgeblendet und können nichts mehr schreiben |
 | XSS | Alle Nutzerinhalte werden escaped; Content-Security-Policy erlaubt nur eigene Skripte |
 | Bilder | Nur JPG/PNG/GIF/WebP bis 5 MB, jeder nur in seinen eigenen Ordner |
-| Bibliotheken | Supabase-JS fest auf Version 2.45.4 gepinnt, mit Subresource-Integrity-Hash (manipulierte Dateien werden blockiert) |
+| Bibliotheken | Supabase-JS fest auf Version 2.119.2 gepinnt, mit Subresource-Integrity-Hash (manipulierte Dateien werden blockiert) |
 
 Die Sicherheitsregeln sind mit **52 automatischen Tests** gegen ein echtes PostgreSQL geprüft (`supabase/tests/`): fremde Inhalte ändern, sich selbst zum Admin machen, fremde Nachrichten lesen, Sperre umgehen, 2FA umgehen, in fremde Ordner hochladen – alles blockiert.
 

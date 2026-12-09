@@ -47,7 +47,7 @@ m=q("insert into messages(recipient,text) values(%s,'geheim') returning id",(B,)
 ok('Bob liest Nachricht an ihn', len(q("select * from messages",as_=B))==1)
 ok('Carol kann fremde Nachricht NICHT lesen', len(q("select * from messages",as_=C))==0)
 ok('Nachricht kann nicht mit gefälschtem Absender gesendet werden', isErr(q("insert into messages(sender,recipient,text) values(%s,%s,'x')",(B,C),as_=A)))
-ok('Empfänger kann Text NICHT ändern', q("update messages set text='x' where id=%s",(m,),as_=B,fetch=False)==0)
+r_=q("update messages set text='x' where id=%s",(m,),as_=B,fetch=False); ok('Empfänger kann Text NICHT ändern', isErr(r_) or r_==0)
 q("select public.mark_read(%s)",(A,),as_=C)
 ok('Carol kann Nachricht nicht als gelesen markieren', su("select read_at from messages where id=%s",(m,))[0][0] is None)
 q("select public.mark_read(%s)",(A,),as_=B)
@@ -94,4 +94,6 @@ ok('Normale Nutzer können keine Konten löschen', isErr(q("select public.admin_
 ok('Admin kann Konto löschen', not isErr(q("select public.admin_delete_user(%s)",(B,),as_=A)) and su("select count(*) from auth.users where id=%s",(B,))[0][0]==0)
 ok('Konto löschen entfernt Profil + Inhalte', su("select count(*) from profiles where id=%s",(B,))[0][0]==0)
 ok('Eigenes Konto löschen', not isErr(q("select public.delete_my_account()",as_=C,aal='aal2')) and su("select count(*) from auth.users where id=%s",(C,))[0][0]==0)
+for sql,name in [("select count(*) from public.posts","anon kann keine Beiträge lesen"),("select * from public.messages","anon kann keine Nachrichten lesen"),("select public.is_admin()","anon kann interne Funktionen nicht aufrufen")]:
+    r_=q(sql,aal='anon'); ok(name, isErr(r_))
 f=[n for n,v in R if not v]; print(f'\n{len(R)-len(f)}/{len(R)} bestanden'); print('FEHLGESCHLAGEN:',f) if f else None
