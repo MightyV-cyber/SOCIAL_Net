@@ -32,6 +32,8 @@ const first = n => n.split(/\s+/)[0];
 const initials = n => n.split(/\s+/).filter(Boolean).slice(0, 2).map(w => [...w][0]).join('').toUpperCase() || '?';
 const col = u => COLORS.includes(P[u]?.color) ? P[u].color : 'blue';
 const isAdmin = () => !!P[me]?.is_admin;
+const isOwner = () => !!P[me]?.is_owner;
+const canMod = u => isAdmin() && u !== me && (isOwner() || !(P[u]?.is_admin || P[u]?.is_owner));
 const vb = u => P[u]?.verified ? ' <i class="ti ti-rosette-discount-check-filled vb" title="Verifiziert"></i>' : '';
 function av(u, size){const img=safeUrl(P[u]?.avatar_url);const fs=Math.round(size*.38);
   if(img)return`<img class="avatar" data-act="profile" data-u="${esc(u)}" src="${esc(img)}" alt="${esc(nm(u))}" style="width:${size}px;height:${size}px">`;
@@ -45,7 +47,7 @@ const tagsOf = t => [...String(t||'').matchAll(/#([\p{L}\p{N}_]+)/gu)].map(m => 
 let toastT; function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),3200);}
 function banner(m){const b=$('#banner');if(m){b.textContent=m;b.hidden=false;}else b.hidden=true;}
 const members = () => Object.keys(P).filter(u => !P[u].banned);
-function dbErr(e){const m=String(e?.message||e||'');if(/row-level security|permission/i.test(m))return'Keine Berechtigung für diese Aktion.';if(/JWT|session/i.test(m))return'Sitzung abgelaufen – bitte neu anmelden.';if(/check constraint/i.test(m))return'Eingabe ungültig (zu lang oder falsches Format).';return'Fehler: '+m.slice(0,140);}
+function dbErr(e){const m=String(e?.message||e||'');if(/row-level security|permission/i.test(m))return'Keine Berechtigung für diese Aktion.';if(/JWT|session/i.test(m))return'Sitzung abgelaufen – bitte neu anmelden.';if(/Zu viele Aktionen|Ungültige Bild-Adresse|Inhaber-Konto/.test(m))return m.slice(0,160);if(/check constraint/i.test(m))return'Eingabe ungültig (zu lang oder falsches Format).';return'Fehler: '+m.slice(0,140);}
 async function run(promise, okMsg){const {error}=await promise;if(error){toast(dbErr(error));return false;}if(okMsg)toast(okMsg);reloadSoon();return true;}
 
 /* ---------- Daten laden ---------- */
@@ -263,7 +265,7 @@ function vProfile(u){
   const p=P[u];if(!p)return emptyBox('user','Profil nicht gefunden','');
   const own=u===me;const posts=D.posts.filter(x=>x.a===u);const fol=D.followers[u]||[],fing=D.following[u]||[];
   const joined=new Date(ts(p.created_at)).toLocaleDateString('de-DE',{month:'long',year:'numeric'});
-  return`<div class="card prof"><div class="cover cv-${col(u)}"></div><div class="prof-row">${av(u,128)}<div class="prof-meta"><h1>${esc(nm(u))}${vb(u)}</h1>${p.is_admin?'<div class="adm-tag"><i class="ti ti-shield-check"></i> Admin</div>':''}
+  return`<div class="card prof"><div class="cover cv-${col(u)}"></div><div class="prof-row">${av(u,128)}<div class="prof-meta"><h1>${esc(nm(u))}${vb(u)}</h1>${p.is_owner?'<div class="adm-tag"><i class="ti ti-crown"></i> Inhaber</div>':p.is_admin?'<div class="adm-tag"><i class="ti ti-shield-check"></i> Admin</div>':''}
   <div class="mut">@${esc(p.username)}</div>
   <div class="stats"><span><b>${posts.length}</b> Beiträge</span><a data-act="ppl" data-u="${esc(u)}" data-t="followers" style="color:inherit"><b>${fol.length}</b> Follower</a><a data-act="ppl" data-u="${esc(u)}" data-t="following" style="color:inherit"><b>${fing.length}</b> folgt</a></div>
   ${p.bio?`<div class="prof-bio">${fmt(p.bio)}</div>`:''}
@@ -360,7 +362,7 @@ function vAdmin(){
   <div class="card"><div class="widget-title pad" style="padding-bottom:0">Mitglieder verwalten</div><div class="scroll"><table class="adm stack"><thead><tr><th>Mitglied</th><th>Beiträge</th><th>Follower</th><th>Dabei seit</th><th>Aktionen</th></tr></thead><tbody>
   ${all.map(u=>{const p=P[u];return`<tr class="${p.banned?'banned':''}"><td><div class="row">${av(u,36)}<div><b data-act="profile" data-u="${esc(u)}" style="cursor:pointer">${esc(nm(u))}</b>${vb(u)}<div class="mut" style="font-size:12px">@${esc(p.username)}</div>${p.is_admin?' <span class="pill">Admin</span>':''}${p.banned?' <span class="pill red">gesperrt</span>':''}${u===me?' <span class="pill">du</span>':''}${online.has(u)?' <span style="color:var(--green)">●</span>':''}</div></div></td>
   <td class="num" data-l="Beiträge">${POSTS.filter(x=>x.author===u).length}</td><td class="num" data-l="Follower">${(D.followers[u]||[]).length}</td><td>${esc(new Date(ts(p.created_at)).toLocaleDateString('de-DE'))}</td>
-  <td><div class="row" style="flex-wrap:wrap;gap:6px"><button class="follow-btn${p.verified?' on':''}" data-act="a-ver" data-u="${esc(u)}">${p.verified?'Häkchen weg':'Verifizieren'}</button>${u===me?'':`<button class="follow-btn${p.is_admin?' on':''}" data-act="a-adm" data-u="${esc(u)}">${p.is_admin?'Admin entziehen':'Zum Admin machen'}</button><button class="follow-btn${p.banned?' on':''}" data-act="a-ban" data-u="${esc(u)}" style="${p.banned?'':'color:var(--red);background:#FDE8E8'}">${p.banned?'Entsperren':'Sperren'}</button><button class="follow-btn" data-act="a-wipe" data-u="${esc(u)}" style="color:var(--red);background:#FDE8E8">Inhalte löschen</button><button class="follow-btn" data-act="a-del" data-u="${esc(u)}" style="color:#fff;background:var(--red)">Konto löschen</button>`}</div></td></tr>`;}).join('')}
+  <td><div class="row" style="flex-wrap:wrap;gap:6px"><button class="follow-btn${p.verified?' on':''}" data-act="a-ver" data-u="${esc(u)}">${p.verified?'Häkchen weg':'Verifizieren'}</button>${!canMod(u)?'':`${isOwner()?`<button class="follow-btn${p.is_admin?' on':''}" data-act="a-adm" data-u="${esc(u)}">${p.is_admin?'Admin entziehen':'Zum Admin machen'}</button>`:''}<button class="follow-btn${p.banned?' on':''}" data-act="a-ban" data-u="${esc(u)}" style="${p.banned?'':'color:var(--red);background:#FDE8E8'}">${p.banned?'Entsperren':'Sperren'}</button><button class="follow-btn" data-act="a-wipe" data-u="${esc(u)}" style="color:var(--red);background:#FDE8E8">Inhalte löschen</button><button class="follow-btn" data-act="a-del" data-u="${esc(u)}" style="color:#fff;background:var(--red)">Konto löschen</button>`}</div></td></tr>`;}).join('')}
   </tbody></table></div></div>`;
 }
 
