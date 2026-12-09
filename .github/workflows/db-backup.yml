@@ -1,0 +1,76 @@
+# Tägliches, verschlüsseltes Datenbank-Backup von Supabase.
+# Benötigte Repository-Secrets (Settings → Secrets and variables → Actions):
+#   SUPABASE_DB_URL     – Verbindungs-URL "Session pooler" aus Supabase (Connect-Button), mit Passwort
+#   BACKUP_PASSPHRASE   – langes, zufälliges Passwort zum Verschlüsseln (sicher aufbewahren!)
+# Das Backup wird verschlüsselt als Artifact gespeichert (30 Tage). Ohne Passphrase ist es unlesbar –
+# wichtig, weil Artifacts eines öffentlichen Repos von angemeldeten GitHub-Nutzern geladen werden können.
+name: Datenbank-Backup
+
+on:
+  schedule:
+    - cron: '17 2 * * *'   # täglich ca. 03:17 Uhr deutscher Winterzeit
+  workflow_dispatch:       # manuell starten: Actions → Datenbank-Backup → Run workflow
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Secrets prüfen
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          PASS: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$DB_URL" ] || [ -z "$PASS" ]; then
+            echo "::error::Bitte die Secrets SUPABASE_DB_URL und BACKUP_PASSPHRASE im Repository anlegen (siehe README → Backups)."
+            exit 1
+          fi
+          if [ ${#PASS} -lt 20 ]; then
+            echo "::error::BACKUP_PASSPHRASE ist zu kurz (mind. 20 Zeichen)."
+            exit 1
+          fi
+
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Datenbank sichern
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir backup
+          supabase db dump --db-url "$DB_URL" -f backup/roles.sql --role-only
+          supabase db dump --db-url "$DB_URL" -f backup/schema.sql
+          supabase db dump --db-url "$DB_URL" -f backup/data.sql --use-copy --data-only
+          ls -la backup
+          test -s backup/schema.sql && test -s backup/data.sql
+
+      - name: Verschlüsseln
+        env:
+          PASS: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          STAMP=$(date -u +%Y-%m-%d)
+          echo "STAMP=$STAMP" >> "$GITHUB_ENV"
+          tar czf - -C backup . | gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-file <(printf '%s' "$PASS") \
+            --symmetric --cipher-algo AES256 -o "socialnet-backup-$STAMP.tar.gz.gpg"
+          rm -rf backup
+          ls -la socialnet-backup-*.gpg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: socialnet-backup-${{ env.STAMP }}
+          path: socialnet-backup-*.tar.gz.gpg
+          retention-days: 30
+          if-no-files-found: error

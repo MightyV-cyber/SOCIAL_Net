@@ -16,7 +16,7 @@ const SITE = location.origin + location.pathname;
 
 /* ---------- Zustand ---------- */
 let session = null, me = null, recovery = false, started = false;
-let P = {}, POSTS = [], LIKES = [], CMTS = [], FOLLOWS = [], STORIES = [], MSGS = [], SAVED = {}, SETTINGS = { announce: '' };
+let P = {}, POSTS = [], LIKES = [], CMTS = [], FOLLOWS = [], STORIES = [], MSGS = [], SAVED = {}, SETTINGS = { announce: '' }, BLOCKS = new Set(), REPORTS = [];
 let D = { posts: [], byKey: {}, likes: {}, comments: {}, following: {}, followers: {}, shares: {} };
 let view = 'home', viewUser = null, chatWith = null, tag = null, query = '', feedMode = 'all', peopleTab = 'all', pplUser = null, postKey = null, openMenu = null, feedLimit = 30;
 let online = new Set(), loadedOnce = false;
@@ -46,7 +46,8 @@ const byUsername = n => Object.keys(P).find(u => P[u].username === n.toLowerCase
 const tagsOf = t => [...String(t||'').matchAll(/#([\p{L}\p{N}_]+)/gu)].map(m => m[1].toLowerCase());
 let toastT; function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),3200);}
 function banner(m){const b=$('#banner');if(m){b.textContent=m;b.hidden=false;}else b.hidden=true;}
-const members = () => Object.keys(P).filter(u => !P[u].banned);
+const members = () => Object.keys(P).filter(u => !P[u].banned && !BLOCKS.has(u));
+const openReports = () => REPORTS.filter(r => r.status === 'offen');
 function dbErr(e){const m=String(e?.message||e||'');if(/row-level security|permission/i.test(m))return'Keine Berechtigung für diese Aktion.';if(/JWT|session/i.test(m))return'Sitzung abgelaufen – bitte neu anmelden.';if(/Zu viele Aktionen|Ungültige Bild-Adresse|Inhaber-Konto/.test(m))return m.slice(0,160);if(/check constraint/i.test(m))return'Eingabe ungültig (zu lang oder falsches Format).';return'Fehler: '+m.slice(0,140);}
 async function run(promise, okMsg){const {error}=await promise;if(error){toast(dbErr(error));return false;}if(okMsg)toast(okMsg);reloadSoon();return true;}
 
@@ -61,7 +62,9 @@ async function loadAll(){
     sb.from('stories').select('*').order('created_at'),
     sb.from('messages').select('*').order('created_at').limit(5000),
     sb.from('saved').select('post_id,created_at'),
-    sb.from('settings').select('*').eq('id',1).maybeSingle()
+    sb.from('settings').select('*').eq('id',1).maybeSingle(),
+    sb.from('blocks').select('blocked'),
+    sb.from('reports').select('*').order('created_at',{ascending:false}).limit(500)
   ]);
   const err = q.find(r => r.error);
   if (err) { banner('Daten konnten nicht vollständig geladen werden: ' + dbErr(err.error)); }
@@ -70,14 +73,15 @@ async function loadAll(){
   POSTS = q[1].data || []; LIKES = q[2].data || []; CMTS = q[3].data || []; FOLLOWS = q[4].data || [];
   STORIES = q[5].data || []; MSGS = q[6].data || []; SAVED = {}; for (const s of q[7].data || []) SAVED[s.post_id] = ts(s.created_at);
   SETTINGS = q[8].data || { announce: '' };
+  BLOCKS = new Set((q[9].data || []).map(b => b.blocked)); REPORTS = q[10].data || [];
   derive(); loadedOnce = true; render();
 }
 let reloadT; function reloadSoon(){clearTimeout(reloadT);reloadT=setTimeout(()=>loadAll().catch(()=>{}),250);}
 function derive(){
-  const posts=POSTS.filter(p=>P[p.author]&&(!P[p.author].banned||view==='admin')).map(p=>({id:p.id,k:p.id,a:p.author,text:p.text,img:p.image_url,mood:p.mood,share:p.share_of,pinned:p.pinned,t:ts(p.created_at),edited:p.edited_at}));
+  const posts=POSTS.filter(p=>P[p.author]&&(view==='admin'||(!P[p.author].banned&&!BLOCKS.has(p.author)))).map(p=>({id:p.id,k:p.id,a:p.author,text:p.text,img:p.image_url,mood:p.mood,share:p.share_of,pinned:p.pinned,t:ts(p.created_at),edited:p.edited_at}));
   const byKey={};posts.forEach(p=>byKey[p.k]=p);
   const likes={};for(const l of LIKES)(likes[l.post_id]||=[]).push({u:l.user_id,t:ts(l.created_at)});
-  const comments={};for(const c of CMTS)if(P[c.author])(comments[c.post_id]||=[]).push({id:c.id,u:c.author,text:c.text,t:ts(c.created_at)});
+  const comments={};for(const c of CMTS)if(P[c.author]&&(view==='admin'||!BLOCKS.has(c.author)))(comments[c.post_id]||=[]).push({id:c.id,u:c.author,text:c.text,t:ts(c.created_at)});
   const following={},followers={};for(const f of FOLLOWS){(following[f.follower]||=[]).push(f.following);(followers[f.following]||=[]).push({u:f.follower,t:ts(f.created_at)});}
   const shares={};posts.forEach(p=>{if(p.share)(shares[p.share]||=[]).push(p);});
   D={posts,byKey,likes,comments,following,followers,shares};
@@ -224,6 +228,7 @@ function postHTML(p, embedded){
     <button data-act="save" data-k="${esc(p.k)}"><i class="ti ti-bookmark"></i>${saved?'Nicht mehr speichern':'Beitrag speichern'}</button>
     <button data-act="copy" data-k="${esc(p.k)}"><i class="ti ti-copy"></i>Text kopieren</button>
     ${isAdmin()?`<button data-act="pin" data-k="${esc(p.k)}"><i class="ti ti-pin"></i>${p.pinned?'Nicht mehr anheften':'Oben anheften (Admin)'}</button>`:''}
+    ${own?'':`<button data-act="report" data-k="${esc(p.k)}"><i class="ti ti-flag"></i>Beitrag melden</button>`}
     ${own?`<button data-act="edit" data-k="${esc(p.k)}"><i class="ti ti-pencil"></i>Bearbeiten</button>`:''}
     ${own||isAdmin()?`<button class="danger" data-act="del" data-k="${esc(p.k)}"><i class="ti ti-trash"></i>${own?'Löschen':'Als Admin entfernen'}</button>`:''}
   </div>`:''}</div>`;
@@ -241,7 +246,7 @@ function postHTML(p, embedded){
     <button class="post-btn" data-act="share" data-k="${esc(p.share||p.k)}"><i class="ti ti-share-3"></i><span>Teilen</span></button>
     <button class="post-btn${saved?' saved':''}" data-act="save" data-k="${esc(p.k)}" aria-label="Speichern"><i class="ti ti-bookmark${saved?'-filled':''}"></i></button>
   </div>
-  ${showC?`<div class="comments">${cm.map(c=>`<div class="cmt">${av(c.u,32)}<div><div class="cmt-bubble"><b data-act="profile" data-u="${esc(c.u)}">${esc(nm(c.u))}</b>${vb(c.u)}<div>${fmt(c.text)}</div></div><div class="cmt-meta"><span>${esc(ago(c.t))}</span>${c.u===me||own||isAdmin()?`<button data-act="cdel" data-id="${esc(c.id)}">Löschen</button>`:''}</div></div></div>`).join('')}
+  ${showC?`<div class="comments">${cm.map(c=>`<div class="cmt">${av(c.u,32)}<div><div class="cmt-bubble"><b data-act="profile" data-u="${esc(c.u)}">${esc(nm(c.u))}</b>${vb(c.u)}<div>${fmt(c.text)}</div></div><div class="cmt-meta"><span>${esc(ago(c.t))}</span>${c.u===me||own||isAdmin()?`<button data-act="cdel" data-id="${esc(c.id)}">Löschen</button>`:''}${c.u!==me&&!String(c.id).startsWith('tmp')?`<button data-act="report-c" data-id="${esc(c.id)}">Melden</button>`:''}</div></div></div>`).join('')}
     <div class="cmt-form">${av(me,32)}<input data-fid="c:${esc(p.k)}" data-k="${esc(p.k)}" maxlength="1000" placeholder="Schreibe einen Kommentar …" value="${esc(drafts['c:'+p.k]||'')}" aria-label="Kommentar"><button data-act="csend" data-k="${esc(p.k)}" aria-label="Senden"><i class="ti ti-send"></i></button></div></div>`:''}
   </article>`;
 }
@@ -270,8 +275,8 @@ function vProfile(u){
   <div class="stats"><span><b>${posts.length}</b> Beiträge</span><a data-act="ppl" data-u="${esc(u)}" data-t="followers" style="color:inherit"><b>${fol.length}</b> Follower</a><a data-act="ppl" data-u="${esc(u)}" data-t="following" style="color:inherit"><b>${fing.length}</b> folgt</a></div>
   ${p.bio?`<div class="prof-bio">${fmt(p.bio)}</div>`:''}
   <div class="prof-info">${p.city?`<span><i class="ti ti-map-pin"></i> ${esc(p.city)}</span>`:''}<span><i class="ti ti-calendar"></i> Dabei seit ${esc(joined)}</span>${online.has(u)?'<span style="color:var(--green)"><i class="ti ti-point-filled"></i> online</span>':''}${(D.following[u]||[]).includes(me)&&!own?'<span>folgt dir</span>':''}</div></div>
-  <div class="prof-btns">${own?`<button class="ghost" data-act="edit-profile"><i class="ti ti-pencil"></i> Profil bearbeiten</button>`:`<button class="${isFollowing(u)?'ghost':'primary'}" data-act="follow" data-u="${esc(u)}">${isFollowing(u)?'<i class="ti ti-user-check"></i> Folge ich':'<i class="ti ti-user-plus"></i> Folgen'}</button><button class="ghost" data-act="dm" data-u="${esc(u)}"><i class="ti ti-message"></i> Nachricht</button>`}</div></div></div>`+
-  (own?composer():'')+(posts.length?posts.map(x=>postHTML(x)).join(''):emptyBox('notes','Noch keine Beiträge',own?'Teile etwas mit deinen Freunden.':first(nm(u))+' hat noch nichts gepostet.'));
+  <div class="prof-btns">${own?`<button class="ghost" data-act="edit-profile"><i class="ti ti-pencil"></i> Profil bearbeiten</button>`:BLOCKS.has(u)?`<button class="ghost" data-act="unblock" data-u="${esc(u)}"><i class="ti ti-ban"></i> Blockierung aufheben</button>`:`<button class="${isFollowing(u)?'ghost':'primary'}" data-act="follow" data-u="${esc(u)}">${isFollowing(u)?'<i class="ti ti-user-check"></i> Folge ich':'<i class="ti ti-user-plus"></i> Folgen'}</button><button class="ghost" data-act="dm" data-u="${esc(u)}"><i class="ti ti-message"></i> Nachricht</button><button class="ghost" data-act="report-u" data-u="${esc(u)}" aria-label="Profil melden" title="Profil melden"><i class="ti ti-flag"></i></button><button class="ghost" data-act="block" data-u="${esc(u)}"><i class="ti ti-ban"></i> Blockieren</button>`}</div></div></div>`+(BLOCKS.has(u)?`<div class="card pad mut"><i class="ti ti-ban"></i> Du hast ${esc(first(nm(u)))} blockiert. Ihr könnt euch keine Nachrichten schreiben, und du siehst die Beiträge dieser Person nicht.</div>`:'')+
+  (own?composer():'')+(BLOCKS.has(u)?'':posts.length?posts.map(x=>postHTML(x)).join(''):emptyBox('notes','Noch keine Beiträge',own?'Teile etwas mit deinen Freunden.':first(nm(u))+' hat noch nichts gepostet.'));
 }
 function personCard(u){return`<div class="person"><div class="cover cv-${col(u)}"></div>${av(u,72)}<div class="person-body"><b data-act="profile" data-u="${esc(u)}">${esc(nm(u))}${vb(u)}</b><span class="mut" style="font-size:13px">@${esc(P[u]?.username||'')}${online.has(u)?' · <span style="color:var(--green)">online</span>':''}</span>
   ${u===me?'<span class="mut" style="font-size:13px">Das bist du</span>':`<button class="follow-btn${isFollowing(u)?' on':''}" data-act="follow" data-u="${esc(u)}">${isFollowing(u)?'Folge ich':'Folgen'}</button>`}</div></div>`;}
@@ -293,7 +298,7 @@ function vMessages(){
   return`<div class="card chat${chatWith?' has-thread':''}"><div class="chat-list"><h2>Chats</h2>${convs.length?convs.map(c=>`<div class="conv${c.u===chatWith?' on':''}${unreadFrom(c.u)?' unread':''}" data-act="chat" data-u="${esc(c.u)}">${av(c.u,44)}<div class="conv-meta"><b>${esc(nm(c.u))}${online.has(c.u)?' <span style="color:var(--green)">●</span>':''}</b><span>${c.last?esc((c.last.from===me?'Du: ':'')+c.last.text):'Neue Unterhaltung starten'}</span></div></div>`).join(''):'<div class="empty-mini">Noch keine anderen Mitglieder.</div>'}</div>
   <div class="chat-main">${chatWith?`<div class="chat-head"><button class="post-more" data-act="chat" data-u="" aria-label="Zurück"><i class="ti ti-arrow-left"></i></button>${av(chatWith,40)}<b data-act="profile" data-u="${esc(chatWith)}" style="cursor:pointer">${esc(nm(chatWith))}</b></div>
     <div class="thread" id="thread">${th.length?th.map(m=>{const gap=m.t-lastT>15*60000;lastT=m.t;return(gap?`<div class="msg-time">${esc(new Date(m.t).toLocaleString('de-DE',{weekday:'short',hour:'2-digit',minute:'2-digit'}))}</div>`:'')+`<div class="msg${m.from===me?' me':''}">${fmt(m.text)}</div>`;}).join(''):`<div class="empty"><i class="ti ti-hand-finger"></i>Sag Hallo zu ${esc(first(nm(chatWith)))}!</div>`}</div>
-    <div class="chat-form"><input data-fid="chat" maxlength="2000" placeholder="Nachricht schreiben …" value="${esc(drafts.chat||'')}" aria-label="Nachricht"><button class="primary" data-act="send" aria-label="Senden"><i class="ti ti-send"></i></button></div>
+    ${BLOCKS.has(chatWith)?`<div class="chat-form mut" style="justify-content:center"><i class="ti ti-ban"></i> Du hast diese Person blockiert. <button class="ghost" data-act="unblock" data-u="${esc(chatWith)}">Aufheben</button></div>`:''}<div class="chat-form"${BLOCKS.has(chatWith)?' hidden':''}><input data-fid="chat" maxlength="2000" placeholder="Nachricht schreiben …" value="${esc(drafts.chat||'')}" aria-label="Nachricht"><button class="primary" data-act="send" aria-label="Senden"><i class="ti ti-send"></i></button></div>
     <div class="chat-note"><i class="ti ti-lock"></i> Privat: Nur ihr beide könnt diese Nachrichten lesen.</div>`:`<div class="empty" style="margin:auto"><i class="ti ti-messages"></i><b>Deine Nachrichten</b>Wähle links eine Person aus.</div>`}</div></div>`;
 }
 function vSaved(){const ps=Object.entries(SAVED).sort((a,b)=>b[1]-a[1]).map(([k])=>D.byKey[k]).filter(Boolean);return`<div class="card pad"><h2 style="font-size:22px">Gespeichert</h2><div class="mut">Nur du siehst, was du gespeichert hast.</div></div>`+(ps.length?ps.map(p=>postHTML(p)).join(''):emptyBox('bookmark','Noch nichts gespeichert','Tippe bei einem Beitrag auf das Lesezeichen.'));}
@@ -313,6 +318,7 @@ function vSettings(){
     <div class="pw-meter" style="max-width:420px"><i id="pwBar"></i></div><div class="pw-hint" id="pwHint">Mind. 10 Zeichen, mit Groß-/Kleinbuchstaben und Zahl.</div>
     <input type="password" id="rPw2" placeholder="Neues Passwort wiederholen" autocomplete="new-password"><div><button class="primary" type="submit">Passwort ändern</button></div></form></div>
   <div class="card pad set-sec"><h3><i class="ti ti-mail"></i> E-Mail-Adresse ändern</h3><form id="sMail" class="set-sec" novalidate><input type="email" id="sEmail" placeholder="Neue E-Mail-Adresse" autocomplete="email"><div><button class="ghost" type="submit">Bestätigungslink senden</button></div></form><div class="mut" style="font-size:13px">Du bekommst Bestätigungsmails an die alte und die neue Adresse.</div></div>
+  <div class="card pad set-sec"><h3><i class="ti ti-ban"></i> Blockierte Personen</h3><div id="blockBox" class="set-sec"></div></div>
   <div class="card pad set-sec"><h3><i class="ti ti-devices"></i> Sitzungen</h3><div class="row" style="flex-wrap:wrap"><button class="ghost" data-act="logout">Abmelden</button><button class="ghost" data-act="logout-all">Auf allen Geräten abmelden</button></div></div>
   <div class="card pad set-sec"><h3 style="color:var(--red)"><i class="ti ti-alert-triangle"></i> Konto löschen</h3><div class="mut" style="font-size:14px">Löscht dein Konto, dein Profil und alle deine Beiträge, Kommentare und Nachrichten endgültig.</div><div><button class="danger-btn" data-act="delete-me">Konto endgültig löschen</button></div></div>`;
 }
@@ -337,7 +343,7 @@ document.addEventListener('submit', async e => {
   }finally{btn.disabled=false;}
 });
 
-function leftNav(){const mu=msgUnread();const items=[['home','home','Startseite'],['profile','user','Mein Profil'],['people','users','Freunde'],['messages','message','Nachrichten',mu],['explore','compass','Erkunden'],['saved','bookmark','Gespeichert'],['settings','settings','Einstellungen'],...(isAdmin()?[['admin','shield-lock','Admin-Panel']]:[])];
+function leftNav(){const mu=msgUnread();const items=[['home','home','Startseite'],['profile','user','Mein Profil'],['people','users','Freunde'],['messages','message','Nachrichten',mu],['explore','compass','Erkunden'],['saved','bookmark','Gespeichert'],['settings','settings','Einstellungen'],...(isAdmin()?[['admin','shield-lock','Admin-Panel',openReports().length]]:[])];
   const on=[...online].filter(u=>u!==me&&P[u]);
   return items.map(([v,i,l,b])=>`<button class="nav-item${view===v&&(v!=='profile'||viewUser===me)?' active':''}" data-act="nav" data-v="${v}"><i class="ti ti-${i}"></i> ${l}${b?`<span class="nav-badge">${b}</span>`:''}</button>`).join('')+
   `<div class="divider"></div><div class="section-label">Gerade online</div>`+(on.length?on.map(u=>`<div class="friend-mini" data-act="chat-open" data-u="${esc(u)}">${av(u,36)}<span>${esc(nm(u))}</span><div class="online-dot"></div></div>`).join(''):'<div class="empty-mini">Gerade ist niemand außer dir online.</div>');}
@@ -350,12 +356,38 @@ function rightSide(){
   <div class="footer-links">SocialNet · ${members().length} Mitglieder · ${D.posts.length} Beiträge<br>© 2026 SocialNet</div>`;}
 function bottomNav(){const mu=msgUnread();return[['home','home'],['people','users'],['messages','message',mu],['explore','compass'],['settings','settings'],['profile','user-circle']].map(([v,i,b])=>`<button class="${view===v?'active':''}" data-act="nav" data-v="${v}" aria-label="${v}"><i class="ti ti-${i}"></i>${b?`<span class="badge">${b}</span>`:''}</button>`).join('');}
 
+const REASONS = {spam:'Spam / Werbung',beleidigung:'Beleidigung / Mobbing',hass:'Hassrede',gewalt:'Gewalt / Drohung',nacktheit:'Nacktheit / sexuelle Inhalte',falschinfo:'Falschinformation',sonstiges:'Sonstiges'};
+function renderBlocks(){const box=$('#blockBox');if(!box)return;const list=[...BLOCKS].filter(u=>P[u]);
+  box.innerHTML=list.length?list.map(u=>`<div class="row" style="justify-content:space-between">${av(u,36)}<b style="flex:1" data-act="profile" data-u="${esc(u)}">${esc(nm(u))}</b><button class="ghost" data-act="unblock" data-u="${esc(u)}">Aufheben</button></div>`).join(''):'<div class="mut" style="font-size:14px">Du hast niemanden blockiert. Blockierte Personen können dir nicht schreiben, nicht folgen und deine Beiträge nicht kommentieren oder liken – sie erfahren aber nicht, dass du sie blockiert hast.</div>';}
+function reportsCard(){const open=openReports();const done=REPORTS.length-open.length;
+  const item=r=>{const post=r.post_id?POSTS.find(x=>x.id===r.post_id):null;const cmt=r.comment_id?CMTS.find(x=>x.id===r.comment_id):null;const t=r.target;const can=canMod(t);
+    const what=r.post_id?`Beitrag${post?`: „${esc(String(post.text||'(Foto)').slice(0,120))}“`:' (gelöscht)'}`:r.comment_id?`Kommentar${cmt?`: „${esc(String(cmt.text).slice(0,120))}“`:' (gelöscht)'}`:'Profil';
+    return`<div class="report"><div class="row" style="flex-wrap:wrap;gap:6px">${av(t,32)}<b data-act="profile" data-u="${esc(t)}" style="cursor:pointer">${esc(nm(t))}</b><span class="pill red">${esc(REASONS[r.reason]||r.reason)}</span><span class="mut" style="font-size:12px">gemeldet von ${esc(nm(r.reporter))} · ${esc(ago(ts(r.created_at)))}</span></div>
+    <div style="margin:6px 0">${what}</div>${r.note?`<div class="mut" style="font-size:14px;margin-bottom:6px">„${esc(r.note)}“</div>`:''}
+    <div class="row" style="flex-wrap:wrap;gap:6px">${post?`<button class="follow-btn" data-act="post" data-k="${esc(post.id)}">Ansehen</button>`:''}${can&&post?`<button class="follow-btn" data-act="r-delpost" data-id="${esc(r.id)}" style="color:var(--red);background:#FDE8E8">Beitrag löschen</button>`:''}${can&&cmt?`<button class="follow-btn" data-act="r-delcmt" data-id="${esc(r.id)}" style="color:var(--red);background:#FDE8E8">Kommentar löschen</button>`:''}${can&&!P[t]?.banned?`<button class="follow-btn" data-act="a-ban" data-u="${esc(t)}" style="color:var(--red);background:#FDE8E8">Sperren</button>`:''}<button class="follow-btn on" data-act="r-done" data-id="${esc(r.id)}">Erledigt</button><button class="follow-btn" data-act="r-reject" data-id="${esc(r.id)}">Ablehnen</button></div></div>`;};
+  return`<div class="card pad"><div class="widget-title">Meldungen ${open.length?`<span class="pill red">${open.length} offen</span>`:''}</div>${open.length?open.map(item).join(''):'<div class="mut" style="font-size:14px">Keine offenen Meldungen. 🎉</div>'}${done?`<div class="mut" style="font-size:13px;margin-top:8px">${done} bearbeitet</div>`:''}</div>`;}
+function openReport(o){const target=o.u||(o.k?D.byKey[o.k]?.a:null)||(o.c?CMTS.find(x=>x.id===o.c)?.author:null);if(!target||target===me)return;
+  const what=o.k?'diesen Beitrag':o.c?'diesen Kommentar':'das Profil von '+nm(target);
+  modal(`<div class="m-head">Melden<button class="x" data-act="close" aria-label="Schließen">×</button></div><div class="m-body"><p>Warum meldest du ${esc(what)}? Die Admins schauen sich das an. Die gemeldete Person erfährt nicht, wer gemeldet hat.</p>
+  <div class="set-sec">${Object.entries(REASONS).map(([k,l],i)=>`<label class="radio-row"><input type="radio" name="rReason" value="${k}"${i===0?' checked':''}> ${esc(l)}</label>`).join('')}</div>
+  <label class="f">Details (optional)<textarea class="box" id="rNote" maxlength="500" placeholder="Was ist passiert?"></textarea></label>
+  <div class="row" style="justify-content:flex-end"><button class="ghost" data-act="close">Abbrechen</button><button class="primary" data-act="report-send" data-k="${esc(o.k||'')}" data-c="${esc(o.c||'')}" data-u="${esc(o.u||'')}">Meldung senden</button></div>
+  <div class="mut" style="font-size:13px">Tipp: Du kannst ${esc(first(nm(target)))} auch blockieren.</div></div>`);}
+async function sendReport(d){const reason=document.querySelector('input[name="rReason"]:checked')?.value||'sonstiges';const note=($('#rNote')?.value||'').trim().slice(0,500);
+  const row={reason,note};if(d.k)row.post_id=d.k;else if(d.c)row.comment_id=d.c;else row.target=d.u;
+  const {error}=await sb.from('reports').insert(row);if(error){toast(/duplicate|unique/i.test(error.message)?'Du hast das schon gemeldet – die Admins kümmern sich darum.':dbErr(error));return;}
+  closeModal();toast('Danke! Deine Meldung ist bei den Admins angekommen.');reloadSoon();}
+function setBlock(u,on){if(!u||u===me)return;
+  const doIt=async()=>{if(on){BLOCKS.add(u);FOLLOWS=FOLLOWS.filter(f=>!((f.follower===me&&f.following===u)||(f.follower===u&&f.following===me)));}else BLOCKS.delete(u);derive();render();renderBlocks();
+    if(!await run(on?sb.from('blocks').insert({blocked:u}):sb.from('blocks').delete().match({blocker:me,blocked:u}),on?nm(u)+' ist blockiert.':'Blockierung aufgehoben.'))reloadSoon();};
+  if(on)confirmBox(nm(u)+' blockieren?','Ihr könnt euch dann keine Nachrichten mehr schreiben, euch nicht folgen und nicht auf Beiträge des anderen reagieren. Du siehst die Beiträge dieser Person nicht mehr. Sie erfährt nicht, dass du sie blockiert hast.','Blockieren',doIt);else doIt();}
 function vAdmin(){
   const all=Object.keys(P).sort((a,b)=>(P[a].banned-P[b].banned)||nm(a).localeCompare(nm(b),'de'));
   const nC=CMTS.length,nL=LIKES.length,wk=Date.now()-7*DAY,act=new Set(D.posts.filter(p=>p.t>wk).map(p=>p.a)).size;
   const stat=(n,l)=>`<div class="kpi"><b>${n}</b><span>${l}</span></div>`;
   return`<div class="card pad"><h2 style="font-size:24px"><i class="ti ti-shield-lock" style="color:var(--blue)"></i> Admin-Panel</h2><div class="mut">Nur Admins sehen diese Seite. Alle Aktionen werden von der Datenbank geprüft.</div>
   <div class="kpis">${stat(all.length,'Mitglieder')}${stat(online.size,'online')}${stat(POSTS.length,'Beiträge')}${stat(nC,'Kommentare')}${stat(nL,'Likes')}${stat(act,'aktiv (7 Tage)')}</div></div>
+  ${reportsCard()}
   <div class="card pad"><div class="widget-title">Ankündigung oben im Feed</div><textarea id="aAnn" maxlength="500" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:10px;min-height:70px;font-size:16px;background:var(--card)" placeholder="z. B. Willkommen bei SocialNet! Bitte respektvoll bleiben.">${esc(SETTINGS.announce||'')}</textarea>
   <div class="row" style="margin-top:8px"><button class="primary" data-act="a-ann">Speichern</button><span class="mut" style="font-size:13px">Leer speichern = entfernen</span></div></div>
   <div class="card pad"><div class="widget-title">Backup</div><p class="mut" style="font-size:14px;margin-bottom:8px">Lädt Profile, Beiträge, Kommentare, Likes, Follows und Stories als JSON herunter. Private Nachrichten anderer sind aus Datenschutzgründen nicht enthalten.</p><button class="ghost" data-act="a-backup"><i class="ti ti-download"></i> Backup herunterladen</button></div>
@@ -376,7 +408,7 @@ function render(){
   else if(!P[me])html=emptyBox('user-question','Profil wird angelegt …','Lade die Seite in ein paar Sekunden neu.');
   else html=view==='admin'&&isAdmin()?vAdmin():view==='settings'?vSettings():view==='profile'?vProfile(viewUser||me):view==='people'?vPeople():view==='messages'?vMessages():view==='saved'?vSaved():view==='tag'?vTag():view==='search'?vSearch():view==='explore'?vExplore():view==='post'?vPost():vHome();
   $('#main').innerHTML=html;$('#main').dataset.view=view;
-  if(view==='settings'){renderMfa();const pw=$('#rPw');if(pw)pw.addEventListener('input',()=>meter(pw.value));}
+  if(view==='settings'){renderMfa();renderBlocks();const pw=$('#rPw');if(pw)pw.addEventListener('input',()=>meter(pw.value));}
   updateChrome();
   if(fid){const el=document.querySelector(`[data-fid="${CSS.escape(fid)}"]`);if(el){el.focus();if(sel)try{el.setSelectionRange(sel[0],sel[1]);}catch{}}}
   const t2=$('#thread');if(t2&&atBottom)t2.scrollTop=t2.scrollHeight;
@@ -387,6 +419,7 @@ function updateChrome(){
   const seen=ts(P[me]?.notif_seen_at);const nn=notifs().filter(n=>n.t>seen).length;$('#notifBadge').textContent=nn?String(Math.min(nn,99)):'';
   const mu=msgUnread();$('#msgBadge').textContent=mu?String(mu):'';
   if(!$('#notifPanel').hidden)renderNotif();
+  if(view==='settings')renderBlocks();
 }
 let notifSnap=0;
 function renderNotif(){const list=notifs();const L={like:['thumb-up-filled','#1877F2','hat deinen Beitrag geliked'],comment:['message-circle-filled','#1D9E75','hat deinen Beitrag kommentiert'],reply:['message-circle-filled','#1D9E75','hat ebenfalls kommentiert'],follow:['user-plus','#6B4FD8','folgt dir jetzt'],share:['share-3','#E8A317','hat deinen Beitrag geteilt'],mention:['at','#D4537E','hat dich erwähnt']};
@@ -544,6 +577,15 @@ document.addEventListener('click', async e => {
     case'a-del':confirmBox(nm(d.u)+' endgültig löschen?','Das Konto und alle Daten der Person werden unwiderruflich gelöscht.','Konto löschen',()=>run(sb.rpc('admin_delete_user',{target:d.u}),'Konto gelöscht.'),'LÖSCHEN');break;
     case'a-ann':run(sb.from('settings').update({announce:($('#aAnn')?.value||'').trim().slice(0,500)}).eq('id',1),'Ankündigung gespeichert.');break;
     case'a-backup':backup();break;
+    case'report':openMenu=null;render();openReport({k:d.k});break;
+    case'report-c':openReport({c:d.id});break;
+    case'report-u':openReport({u:d.u});break;
+    case'report-send':sendReport(d);break;
+    case'block':setBlock(d.u,true);break;
+    case'unblock':setBlock(d.u,false);break;
+    case'r-done':case'r-reject':run(sb.from('reports').update({status:act==='r-done'?'erledigt':'abgelehnt'}).eq('id',d.id),act==='r-done'?'Meldung erledigt.':'Meldung abgelehnt.');break;
+    case'r-delpost':{const r=REPORTS.find(x=>x.id===d.id);if(!r?.post_id)break;confirmBox('Gemeldeten Beitrag löschen?','Der Beitrag wird endgültig gelöscht und die Meldung als erledigt markiert.','Löschen',async()=>{const p=POSTS.find(x=>x.id===r.post_id);if(await run(sb.from('posts').delete().eq('id',r.post_id),'Beitrag gelöscht, Meldung erledigt.')&&p?.image_url)removeMedia(p.image_url);});break;}
+    case'r-delcmt':{const r=REPORTS.find(x=>x.id===d.id);if(!r?.comment_id)break;confirmBox('Gemeldeten Kommentar löschen?','Der Kommentar wird endgültig gelöscht und die Meldung als erledigt markiert.','Löschen',()=>run(sb.from('comments').delete().eq('id',r.comment_id),'Kommentar gelöscht, Meldung erledigt.'));break;}
   }
 });
 document.addEventListener('input',e=>{const f=e.target.dataset?.fid;if(f)drafts[f]=e.target.value;});
