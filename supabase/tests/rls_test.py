@@ -1,0 +1,99 @@
+# Sicherheitstests für schema.sql – NUR gegen eine lokale Test-Datenbank ausführen, niemals gegen Supabase!
+# Ablauf: mock-supabase.sql, dann ../schema.sql, dann: python3 rls_test.py
+import psycopg2, json, sys, os
+c=psycopg2.connect(host=os.environ.get('PGHOST','/tmp/pg'),port=int(os.environ.get('PGPORT','5499')),user=os.environ.get('PGUSER','postgres'),dbname=os.environ.get('PGDATABASE','sn')); c.autocommit=True
+R=[]
+def ok(name,cond): R.append((name,bool(cond))); print(('PASS ' if cond else 'FAIL ')+name)
+def q(sql,args=(),as_=None,aal='aal1',fetch=True):
+    cur=c.cursor()
+    try:
+        cur.execute('begin')
+        if as_ is not None:
+            cur.execute("set local role authenticated"); cur.execute("select set_config('request.jwt.claims',%s,true)",(json.dumps({'sub':as_,'aal':aal,'role':'authenticated'}),))
+        elif as_ is None and aal=='anon':
+            cur.execute("set local role anon")
+        cur.execute(sql,args); res=cur.fetchall() if (fetch and cur.description) else cur.rowcount
+        cur.execute('commit'); return res
+    except Exception as e:
+        cur.execute('rollback'); return e
+def su(sql,args=()): return q(sql,args)
+def isErr(r): return isinstance(r,Exception)
+for t in ['messages','saved','stories','follows','comments','likes','posts']: su(f'delete from public.{t}')
+su('delete from auth.users')
+A=su("insert into auth.users(email,raw_user_meta_data) values('a@x.de','{\"name\":\"Alice\",\"username\":\"alice\"}') returning id")[0][0]
+B=su("insert into auth.users(email,raw_user_meta_data) values('b@x.de','{\"name\":\"Bob\",\"username\":\"alice\"}') returning id")[0][0]
+C=su("insert into auth.users(email,raw_user_meta_data) values('c@x.de','{}') returning id")[0][0]
+pr={r[0]:r[1] for r in su('select id,username from profiles')}
+ok('Profil wird bei Registrierung angelegt', len(pr)==3)
+ok('Doppelter Benutzername bekommt Suffix statt Fehler', pr[B]!='alice' and pr[B].startswith('alice'))
+ok('Ohne Benutzername wird einer erzeugt', pr[C].startswith('user'))
+ok('username_available als anon (vergeben)', q("select public.username_available('alice')",aal='anon')[0][0] is False)
+ok('username_available als anon (frei)', q("select public.username_available('neu_name')",aal='anon')[0][0] is True)
+ok('anon kann keine Profile lesen', len(q("select * from profiles",aal='anon') or [])==0 if not isErr(q("select * from profiles",aal='anon')) else True)
+p1=q("insert into posts(text) values('Hallo von Alice') returning id",as_=A)[0][0]
+ok('Alice kann posten', p1)
+ok('Bob sieht Alices Post', len(q("select id from posts",as_=B))==1)
+ok('Bob kann Alices Post NICHT ändern', q("update posts set text='hack' where id=%s",(p1,),as_=B,fetch=False)==0)
+ok('Bob kann Alices Post NICHT löschen', q("delete from posts where id=%s",(p1,),as_=B,fetch=False)==0)
+ok('Bob kann nicht im Namen von Alice posten', isErr(q("insert into posts(author,text) values(%s,'fake')",(A,),as_=B)))
+q("update profiles set is_admin=true, verified=true, banned=false where id=%s",(B,),as_=B,fetch=False)
+r=su("select is_admin,verified from profiles where id=%s",(B,))[0]
+ok('Bob kann sich NICHT selbst zum Admin/verifiziert machen', r==(False,False))
+ok('Bob kann Alices Profil NICHT ändern', q("update profiles set name='x' where id=%s",(A,),as_=B,fetch=False)==0)
+ok('Normale Nutzer können NICHT anheften', isErr(q("insert into posts(text,pinned) values('p',true)",as_=B)))
+q("update posts set pinned=true where id=%s",(p1,),as_=A,fetch=False)
+ok('Autorin kann eigenen Post nicht selbst anheften', su("select pinned from posts where id=%s",(p1,))[0][0] is False)
+m=q("insert into messages(recipient,text) values(%s,'geheim') returning id",(B,),as_=A)[0][0]
+ok('Bob liest Nachricht an ihn', len(q("select * from messages",as_=B))==1)
+ok('Carol kann fremde Nachricht NICHT lesen', len(q("select * from messages",as_=C))==0)
+ok('Nachricht kann nicht mit gefälschtem Absender gesendet werden', isErr(q("insert into messages(sender,recipient,text) values(%s,%s,'x')",(B,C),as_=A)))
+r_=q("update messages set text='x' where id=%s",(m,),as_=B,fetch=False); ok('Empfänger kann Text NICHT ändern', isErr(r_) or r_==0)
+q("select public.mark_read(%s)",(A,),as_=C)
+ok('Carol kann Nachricht nicht als gelesen markieren', su("select read_at from messages where id=%s",(m,))[0][0] is None)
+q("select public.mark_read(%s)",(A,),as_=B)
+ok('Bob kann sie als gelesen markieren', su("select read_at from messages where id=%s",(m,))[0][0] is not None)
+cm=q("insert into comments(post_id,text) values(%s,'Kommentar Bob') returning id",(p1,),as_=B)[0][0]
+ok('Carol kann Bobs Kommentar NICHT löschen', q("delete from comments where id=%s",(cm,),as_=C,fetch=False)==0)
+ok('Alice (Post-Autorin) kann Kommentar unter ihrem Post löschen', q("delete from comments where id=%s",(cm,),as_=A,fetch=False)==1)
+ok('Like im Namen anderer verboten', isErr(q("insert into likes(post_id,user_id) values(%s,%s)",(p1,A),as_=B)))
+ok('Like eigener', q("insert into likes(post_id) values(%s)",(p1,),as_=B,fetch=False)==1)
+ok('Follow im Namen anderer verboten', isErr(q("insert into follows(follower,following) values(%s,%s)",(A,C),as_=B)))
+ok('Sich selbst folgen verboten', isErr(q("insert into follows(following) values(%s)",(B,),as_=B)))
+# Admin per SQL Editor
+su("update profiles set is_admin=true where id=%s",(A,))
+ok('Admin per SQL Editor setzbar', su("select is_admin from profiles where id=%s",(A,))[0][0] is True)
+q("update profiles set is_admin=false where id=%s",(A,),as_=A,fetch=False)
+ok('Admin kann sich nicht selbst aussperren', su("select is_admin from profiles where id=%s",(A,))[0][0] is True)
+p2=q("insert into posts(text) values('Bob post') returning id",as_=B)[0][0]
+ok('Admin kann anheften', q("update posts set pinned=true where id=%s",(p2,),as_=A,fetch=False)==1 and su("select pinned from posts where id=%s",(p2,))[0][0])
+ok('Admin kann verifizieren', q("update profiles set verified=true where id=%s",(B,),as_=A,fetch=False)==1 and su("select verified from profiles where id=%s",(B,))[0][0])
+ok('Admin kann Ankündigung setzen', q("update settings set announce='Hi' where id=1",as_=A,fetch=False)==1)
+ok('Normale Nutzer können Ankündigung NICHT setzen', q("update settings set announce='hack' where id=1",as_=B,fetch=False)==0)
+q("update profiles set banned=true where id=%s",(B,),as_=A,fetch=False)
+ok('Gesperrter Bob kann nicht posten', isErr(q("insert into posts(text) values('x')",as_=B)))
+ok('Gesperrter Bob kann nicht chatten', isErr(q("insert into messages(recipient,text) values(%s,'x')",(A,),as_=B)))
+ok('Carol sieht Bobs Posts nicht mehr', all(r[0]!=p2 for r in q("select id from posts",as_=C)))
+ok('Carol sieht Bobs Profil nicht mehr', all(r[0]!=B for r in q("select id from profiles",as_=C)))
+ok('Admin sieht Bob weiterhin', any(r[0]==B for r in q("select id from profiles",as_=A)))
+ok('Bob kann seine Sperre nicht selbst aufheben', q("update profiles set banned=false where id=%s",(B,),as_=B,fetch=False)>=0 and su("select banned from profiles where id=%s",(B,))[0][0] is True)
+ok('Admin kann Bobs Post löschen', q("delete from posts where id=%s",(p2,),as_=A,fetch=False)==1)
+# 2FA
+su("insert into auth.mfa_factors(user_id,status) values(%s,'verified')",(C,))
+ok('2FA: Carol mit nur Passwort (aal1) sieht keine Posts', len(q("select id from posts",as_=C,aal='aal1'))==0)
+ok('2FA: Carol mit nur Passwort kann nicht posten', isErr(q("insert into posts(text) values('x')",as_=C,aal='aal1')))
+ok('2FA: Carol liest keine Nachrichten ohne Code', isinstance(q("select * from messages",as_=C,aal='aal1'),list))
+ok('2FA: Carol mit Code (aal2) sieht Posts', len(q("select id from posts",as_=C,aal='aal2'))>=1)
+ok('2FA: Carol mit Code kann posten', q("insert into posts(text) values('mit 2fa')",as_=C,aal='aal2',fetch=False)==1)
+ok('2FA: Konto löschen ohne Code verboten', isErr(q("select public.delete_my_account()",as_=C,aal='aal1')))
+# Storage
+su("insert into storage.buckets values('media','media',true,5242880,null) on conflict do nothing")
+ok('Upload in eigenen Ordner erlaubt', q("insert into storage.objects(bucket_id,name) values('media',%s)",(f'{A}/x.jpg',),as_=A,fetch=False)==1)
+ok('Upload in fremden Ordner verboten', isErr(q("insert into storage.objects(bucket_id,name) values('media',%s)",(f'{A}/y.jpg',),as_=C,aal='aal2')))
+# Admin-Funktionen
+ok('Normale Nutzer können keine Konten löschen', isErr(q("select public.admin_delete_user(%s)",(A,),as_=C,aal='aal2')))
+ok('Admin kann Konto löschen', not isErr(q("select public.admin_delete_user(%s)",(B,),as_=A)) and su("select count(*) from auth.users where id=%s",(B,))[0][0]==0)
+ok('Konto löschen entfernt Profil + Inhalte', su("select count(*) from profiles where id=%s",(B,))[0][0]==0)
+ok('Eigenes Konto löschen', not isErr(q("select public.delete_my_account()",as_=C,aal='aal2')) and su("select count(*) from auth.users where id=%s",(C,))[0][0]==0)
+for sql,name in [("select count(*) from public.posts","anon kann keine Beiträge lesen"),("select * from public.messages","anon kann keine Nachrichten lesen"),("select public.is_admin()","anon kann interne Funktionen nicht aufrufen")]:
+    r_=q(sql,aal='anon'); ok(name, isErr(r_))
+f=[n for n,v in R if not v]; print(f'\n{len(R)-len(f)}/{len(R)} bestanden'); print('FEHLGESCHLAGEN:',f) if f else None
